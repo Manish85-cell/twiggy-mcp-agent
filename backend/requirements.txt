@@ -1,0 +1,25 @@
+# Web API
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.34,<1.0
+
+# Database
+sqlalchemy[asyncio]>=2.0.36,<3.0
+aiosqlite>=0.20,<1.0
+asyncpg>=0.30,<1.0
+
+# Validation and settings
+pydantic[email]>=2.10,<3.0
+pydantic-settings>=2.7,<3.0
+
+# Authentication (bcrypt is used directly; passlib is intentionally absent)
+PyJWT>=2.10,<3.0
+bcrypt>=4.1,<6.0
+
+# HTTP client, MCP and LLM
+httpx>=0.28,<1.0
+mcp[cli]>=2.4,<3.0
+google-genai>=1.0
+
+# Tests
+pytest>=8.3
+pytest-asyncio>=0.25
