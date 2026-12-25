@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import engine, get_db, init_db
+from app.mcp_server import mcp_mount, mcp_session_manager
 from app.models import Dish, Restaurant
 from app.routers import auth, commerce, group_orders
 from app.seed import seed_database
@@ -26,12 +27,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logger.warning("JWT_SECRET is the public default; set a strong value before deploying")
     await init_db()
     await seed_database()
-    yield
-    await shutdown_simulator()
-    await engine.dispose()
+    try:
+        async with mcp_session_manager():
+            yield
+    finally:
+        await shutdown_simulator()
+        await engine.dispose()
 
 
-app = FastAPI(title="Twiggy Genie API", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Twiggy Genie API", version="0.3.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -59,3 +63,7 @@ async def health(db: AsyncSession = Depends(get_db)) -> dict:
     restaurants = await db.scalar(select(func.count()).select_from(Restaurant))
     dishes = await db.scalar(select(func.count()).select_from(Dish))
     return {"status": "ok", "restaurants": restaurants, "dishes": dishes}
+
+
+# Keep this last: it serves the MCP endpoint at /mcp.
+app.router.routes.append(mcp_mount)
