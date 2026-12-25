@@ -1,3 +1,4 @@
+.pytest_cache/
 .env
 .env.local
 backend/.env
@@ -8,4 +9,4 @@ __pycache__/
 .venv/
 node_modules/
 frontend/.next/
-EOF.pytest_cache/
+EOF

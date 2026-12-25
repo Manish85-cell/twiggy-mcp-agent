@@ -3,16 +3,19 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import engine, get_db, init_db
 from app.models import Dish, Restaurant
-from app.routers import auth
+from app.routers import auth, commerce, group_orders
 from app.seed import seed_database
+from app.services.guardrails import GuardrailViolationError
+from app.services.simulator import shutdown_simulator
 
 logger = logging.getLogger(__name__)
 
@@ -24,10 +27,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     await init_db()
     await seed_database()
     yield
+    await shutdown_simulator()
     await engine.dispose()
 
 
-app = FastAPI(title="Twiggy Genie API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Twiggy Genie API", version="0.2.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -38,6 +42,16 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(commerce.router)
+app.include_router(group_orders.router)
+
+
+@app.exception_handler(GuardrailViolationError)
+async def guardrail_handler(_request: Request, exc: GuardrailViolationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.message, "error_code": exc.code, "details": exc.details},
+    )
 
 
 @app.get("/health", tags=["health"])
