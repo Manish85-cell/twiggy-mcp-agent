@@ -13,7 +13,7 @@ from app.config import settings
 from app.database import engine, get_db, init_db
 from app.mcp_server import mcp_mount, mcp_session_manager
 from app.models import Dish, Restaurant
-from app.routers import auth, commerce, group_orders
+from app.routers import auth, chat, commerce, group_orders
 from app.seed import seed_database
 from app.services.guardrails import GuardrailViolationError
 from app.services.simulator import shutdown_simulator
@@ -35,7 +35,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await engine.dispose()
 
 
-app = FastAPI(title="Twiggy Genie API", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="Twiggy Genie API", version="0.4.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -48,6 +48,7 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(commerce.router)
 app.include_router(group_orders.router)
+app.include_router(chat.router)
 
 
 @app.exception_handler(GuardrailViolationError)
