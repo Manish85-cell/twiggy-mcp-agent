@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     OPENROUTER_API_KEY: str = ""
     ALLOWED_HOSTS: str = "*"
     FRONTEND_URL: str = "http://localhost:3000"
+    # MCP endpoint Genie connects to. Empty means this server on 127.0.0.1.
+    LOCAL_MCP_URL: str = ""
+    PORT: int = 8000
 
     def get_async_database_url(self) -> str:
         """Return DATABASE_URL rewritten for an async SQLAlchemy driver."""

@@ -17,6 +17,7 @@ bcrypt>=4.1,<6.0
 
 # HTTP client, MCP and LLM
 httpx>=0.28,<1.0
+httpx2>=2.0,<3.0
 mcp[cli]>=2.4,<3.0
 google-genai>=1.0
 
