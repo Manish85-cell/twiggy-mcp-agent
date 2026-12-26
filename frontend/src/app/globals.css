@@ -1,2 +1,29 @@
 @import "tailwindcss";
-body { background:#0f172a; color:#e2e8f0; font-family:system-ui,sans-serif; }
+
+body {
+  background: #0b1120;
+  color: #e2e8f0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+button:not(:disabled) {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid #fb923c;
+  outline-offset: 2px;
+}
+
+.glow {
+  background:
+    radial-gradient(60rem 30rem at 15% -10%, rgb(255 87 34 / 0.18), transparent 60%),
+    radial-gradient(50rem 28rem at 100% 0%, rgb(251 146 60 / 0.1), transparent 60%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
