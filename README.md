@@ -8,10 +8,10 @@ Built for India AI Open, Round 2, AI Engineer (Build). Design details are in [AR
 
 | What | URL |
 |---|---|
-| Web app | [DEPLOYED_FRONTEND_URL] |
-| REST API | [DEPLOYED_BACKEND_URL] |
-| MCP server (Streamable HTTP) | [DEPLOYED_BACKEND_URL]/mcp |
-| Health check | [DEPLOYED_BACKEND_URL]/health |
+| Web app | [https://twiggy-mcp-agent-silk.vercel.app] |
+| REST API | [https://twiggy-genie-api-o0ch.onrender.com] |
+| MCP server (Streamable HTTP) | [https://twiggy-genie-api-o0ch.onrender.com]/mcp |
+| Health check | [https://twiggy-genie-api-o0ch.onrender.com]/health |
 
 ## Requirement coverage
 
