@@ -14,6 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse, Response
@@ -22,10 +23,11 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.auth import decode_user_id_from_token
 from app.config import settings
+from app.constants import normalize_city
 from app.database import SessionLocal
-from app.models import User
+from app.models import Dish, Restaurant, User
 from app.services import commerce
-from app.services.guardrails import GuardrailViolationError
+from app.services.guardrails import GuardrailViolationError, is_dish_safe
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +84,7 @@ class SearchHit(RestaurantInfo):
 class SearchResult(ToolResult):
     count: int | None = None
     restaurants: list[SearchHit] | None = None
+    filtered_out_reason: str | None = None
 
 
 class MenuDish(DishInfo):
@@ -180,6 +183,86 @@ async def _run_as_user(fn: Callable[[AsyncSession, User], Awaitable[dict]]) -> d
         )
 
 
+async def _explain_empty_search(
+    db: AsyncSession,
+    user: User,
+    city: str | None = None,
+    cuisine: str | None = None,
+    query: str | None = None,
+    include_closed: bool = False,
+) -> str | None:
+    """Explain when matching restaurants/dishes exist but were excluded by diet or allergens."""
+    try:
+        target_city = normalize_city(city or user.city)
+    except ValueError:
+        return None
+
+    statement = select(Restaurant).where(Restaurant.city == target_city)
+    if not include_closed:
+        statement = statement.where(Restaurant.is_open.is_(True))
+    restaurants = list(await db.scalars(statement))
+    if cuisine:
+        wanted = cuisine.strip().lower()
+        restaurants = [r for r in restaurants if wanted in r.cuisine.lower()]
+    if not restaurants:
+        return None
+
+    needle = " ".join((query or "").split()).lower()
+    query_tokens = [tok for tok in needle.split() if len(tok) >= 3 and tok not in {"food", "dish", "meal"}]
+    dishes = list(
+        await db.scalars(select(Dish).where(Dish.restaurant_id.in_([r.id for r in restaurants])))
+    )
+    by_rest: dict[str, list[Dish]] = {}
+    for dish in dishes:
+        by_rest.setdefault(dish.restaurant_id, []).append(dish)
+
+    matched_restaurants = 0
+    matched_dishes = 0
+    unsafe_dishes = 0
+    blocked_allergens: set[str] = set()
+    blocked_by_diet = False
+    user_allergens = set(user.allergens or [])
+
+    for restaurant in restaurants:
+        r_name = restaurant.name.lower()
+        r_cuisine = restaurant.cuisine.lower()
+        place_matches = bool(needle) and (
+            needle in r_name
+            or needle in r_cuisine
+            or any(tok in r_cuisine for tok in query_tokens)
+        )
+        candidates = [
+            dish
+            for dish in by_rest.get(restaurant.id, [])
+            if not needle or place_matches or needle in dish.name.lower()
+        ]
+        if not candidates:
+            continue
+        matched_restaurants += 1
+        matched_dishes += len(candidates)
+        for dish in candidates:
+            safe, warnings = is_dish_safe(user, dish)
+            if not safe:
+                unsafe_dishes += 1
+                blocked_allergens.update(user_allergens & set(dish.allergens or []))
+                if any("diet" in w.lower() or "jain" in w.lower() or "veg" in w.lower() for w in warnings):
+                    blocked_by_diet = True
+
+    if matched_dishes > 0 and unsafe_dishes == matched_dishes:
+        reasons: list[str] = []
+        if blocked_allergens:
+            reasons.append(f"allergens: {', '.join(sorted(blocked_allergens))}")
+        if blocked_by_diet:
+            reasons.append(f"diet: {user.diet}")
+        detail = "; ".join(reasons) or f"diet: {user.diet}"
+        return (
+            f"Found {matched_restaurants} open restaurant(s) matching your search in "
+            f"{target_city}, but all {matched_dishes} matching dishes were excluded by your "
+            f"safety profile ({detail})."
+        )
+    return None
+
+
 async def _order(call: Callable[[AsyncSession, User], Awaitable[dict]]) -> OrderResult:
     async def fn(db: AsyncSession, user: User) -> dict:
         order = await call(db, user)
@@ -248,7 +331,12 @@ async def search_restaurants(
             jain_only=jain_only, max_price=max_price, min_rating=min_rating, max_eta=max_eta,
             min_spice=min_spice, max_spice=max_spice, include_closed=include_closed, limit=limit,
         )
-        return {"count": len(found), "restaurants": found}
+        reason = None
+        if not found:
+            reason = await _explain_empty_search(
+                db, user, city=city, cuisine=cuisine, query=query, include_closed=include_closed
+            )
+        return {"count": len(found), "restaurants": found, "filtered_out_reason": reason}
 
     return SearchResult.model_validate(await _run_as_user(fn))
 
