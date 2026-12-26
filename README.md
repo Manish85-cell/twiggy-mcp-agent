@@ -28,8 +28,8 @@ Built for India AI Open, Round 2, AI Engineer (Build). Design details are in [AR
 | G3 | Live order tracking over SSE | Done |
 | Bonus | Hinglish | Done |
 | Bonus | Weather and time-of-day suggestions | Done |
-| Bonus | Group orders through a shared link | **Partial:** API and guardrails work; the web app has no `/group/{code}` page, so the share link does not open a screen |
-| Bonus | Voice ordering | **Not implemented** |
+| Bonus | Group orders through a shared link | Done |
+| Bonus | Voice ordering | Done |
 
 ## Local quickstart
 
