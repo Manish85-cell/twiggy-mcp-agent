@@ -1,7 +1,8 @@
 "use client";
 
-import { AlertTriangle, Minus, Plus, ShieldCheck, ShoppingCart, Store, Trash2, Users } from "lucide-react";
-import { Cart, CartLine, Profile, allergenLabel, rupees } from "@/lib/api";
+import { AlertTriangle, Minus, Plus, ShieldCheck, ShoppingCart, Store, Trash2, Users, Zap } from "lucide-react";
+import { Cart, CartLine, CheckoutPreview, Profile, allergenLabel, rupees } from "@/lib/api";
+import CheckoutCard from "./CheckoutCard";
 import { ghostButton, primaryButton } from "./ui";
 
 interface Props {
@@ -12,10 +13,25 @@ interface Props {
   setQty: (dishId: string, quantity: number) => void;
   clear: () => void;
   checkout: () => void;
+  preview: CheckoutPreview | null;
+  confirmOrder: (confirmHighValue: boolean) => void;
+  cancelPreview: () => void;
+  notice: { ok: boolean; text: string } | null;
   startGroup: () => void;
 }
 
-export default function CartPanel({ cart, profile, busy, groupActive, setQty, clear, checkout, startGroup }: Props) {
+export default function CartPanel({
+  cart, profile, busy, groupActive, setQty, clear, checkout, preview, confirmOrder, cancelPreview, notice, startGroup,
+}: Props) {
+  const noticeLine = notice && (
+    <p
+      role={notice.ok ? "status" : "alert"}
+      className={`rounded-lg p-2 text-xs ${notice.ok ? "bg-emerald-500/10 text-emerald-200" : "bg-rose-500/10 text-rose-200"}`}
+    >
+      {notice.text}
+    </p>
+  );
+
   const groupBanner = groupActive && (
     <p className="flex items-center gap-2 rounded-lg bg-orange-500/10 p-2 text-xs text-orange-200">
       <Users size={14} /> Group link open. Friends’ items appear here within a few seconds.
@@ -25,6 +41,7 @@ export default function CartPanel({ cart, profile, busy, groupActive, setQty, cl
   if (!cart?.items.length)
     return (
       <div className="space-y-3">
+        {noticeLine}
         {groupBanner}
         <div className="rounded-xl border border-dashed border-slate-700 p-5 text-center">
           <ShoppingCart className="mx-auto text-slate-600" size={32} />
@@ -58,6 +75,7 @@ export default function CartPanel({ cart, profile, busy, groupActive, setQty, cl
 
   return (
     <div className="space-y-3">
+      {noticeLine}
       {groupBanner}
       <h3 className="flex items-center gap-2 font-semibold">
         <Store size={16} className="text-orange-400" /> {cart.restaurant?.name}
@@ -118,9 +136,16 @@ export default function CartPanel({ cart, profile, busy, groupActive, setQty, cl
         <span>Total</span>
         <span>{rupees(cart.total_amount)}</span>
       </div>
-      <button disabled={busy} onClick={checkout} className={`${primaryButton} w-full`}>
-        Preview &amp; Checkout with Genie
-      </button>
+      {preview ? (
+        <CheckoutCard key={preview.confirmation_id} preview={preview} busy={busy} onConfirm={confirmOrder} onCancel={cancelPreview} />
+      ) : (
+        <button disabled={busy} onClick={checkout} className={`${primaryButton} w-full flex-col gap-0`}>
+          <span>Preview &amp; Checkout</span>
+          <span className="flex items-center gap-1 text-[11px] font-normal opacity-90">
+            <Zap size={11} /> Instant · No AI wait
+          </span>
+        </button>
+      )}
       <button disabled={busy} onClick={clear} className={`${ghostButton} w-full text-slate-400`}>
         <Trash2 size={14} /> Clear Cart
       </button>

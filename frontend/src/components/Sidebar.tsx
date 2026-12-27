@@ -64,6 +64,11 @@ export default function Sidebar({ open, onClose, tab, setTab, orders, favorite, 
             <CartPanel {...cartProps} />
           ) : (
             <div className="space-y-3">
+              {cartProps.notice?.ok && (
+                <p role="status" className="rounded-lg bg-emerald-500/10 p-2 text-xs text-emerald-200">
+                  {cartProps.notice.text}
+                </p>
+              )}
               {favorite && (
                 <button disabled={cartProps.busy} onClick={() => onUsual(favorite)} className={`${primaryButton} w-full`}>
                   <RotateCcw size={15} /> Order My Usual

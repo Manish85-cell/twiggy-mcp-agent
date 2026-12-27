@@ -119,6 +119,73 @@ export async function api<T = Any>(path: string, token?: string, method = "GET",
   return data as T;
 }
 
+export interface RestaurantInfo {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  about: string;
+  rating: number;
+  open_hours: string;
+  is_open: boolean;
+  price_band: number;
+}
+
+export interface Dish {
+  id: string;
+  name: string;
+  price: number;
+  veg_type: "veg" | "egg" | "nonveg";
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  prep_minutes: number;
+  eta_minutes: number;
+  rating: number;
+}
+
+export interface MenuDish extends Dish {
+  is_safe_for_user: boolean;
+  safety_warnings: string[];
+}
+
+export interface RestaurantHit extends RestaurantInfo {
+  distance_km: number;
+  eta_minutes: number;
+  matching_dishes: Dish[];
+}
+
+export interface Menu {
+  restaurant: RestaurantInfo;
+  distance_km: number;
+  travel_minutes: number;
+  dishes: MenuDish[];
+}
+
+type Params = Record<string, string | number | boolean | undefined>;
+
+function queryString(params: Params): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params))
+    if (value !== undefined && value !== "") search.set(key, String(value));
+  const text = search.toString();
+  return text ? `?${text}` : "";
+}
+
+export const listRestaurants = (
+  token: string,
+  params: { query?: string; cuisine?: string; include_closed?: boolean; limit?: number } = {},
+) => api<RestaurantHit[]>(`/api/restaurants${queryString(params)}`, token);
+
+export const getRestaurantMenu = (
+  token: string,
+  restaurantId: string,
+  params: { safe_only?: boolean; query?: string } = {},
+) => api<Menu>(`/api/restaurants/${encodeURIComponent(restaurantId)}/menu${queryString(params)}`, token);
+
+export const addCartItemDirect = (token: string, dishId: string, quantity: number, replaceCart = false) =>
+  api<Cart>("/api/cart/items", token, "POST", { dish_id: dishId, quantity, replace_cart: replaceCart });
+
 /** Direct checkout: same server guardrails as Genie, no model call. */
 export const previewOrderDirect = (token: string) =>
   api<CheckoutPreview>("/api/orders/preview", token, "POST");

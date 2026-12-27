@@ -1,10 +1,14 @@
 "use client";
 
-import { AlertTriangle, LoaderCircle } from "lucide-react";
+import { AlertTriangle, LoaderCircle, Zap } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { API, Any, ApiError, Cart, ChatContext, Order, Profile, api, dietLabel, rupees, sse } from "@/lib/api";
+import {
+  API, Any, ApiError, Cart, ChatContext, CheckoutPreview, Order, Profile,
+  addCartItemDirect, api, dietLabel, placeOrderDirect, previewOrderDirect, rupees, sse,
+} from "@/lib/api";
 import { useSpeechOutput } from "@/lib/speech";
 import { load, save } from "@/lib/storage";
+import BrowseMenu from "./BrowseMenu";
 import Composer from "./Composer";
 import GroupOrderModal from "./GroupOrderModal";
 import McpModal from "./McpModal";
@@ -31,7 +35,7 @@ const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slic
 function signature(cart: Any): string {
   const totals = new Map<string, number>();
   for (const i of cart?.items ?? []) totals.set(i.dish_id, (totals.get(i.dish_id) ?? 0) + i.quantity);
-  return JSON.stringify([cart?.delivery_address, [...totals].sort()]);
+  return JSON.stringify([cart?.delivery_address, cart?.total_amount, [...totals].sort()]);
 }
 
 export default function ChatApp({ token, onSignOut }: { token: string; onSignOut: (notice?: string) => void }) {
@@ -47,7 +51,11 @@ export default function ChatApp({ token, onSignOut }: { token: string; onSignOut
   const [panel, setPanel] = useState(false);
   const [tab, setTab] = useState<Tab>("cart");
   const [groupCode, setGroupCode] = useState<string | null>(null);
+  const [checkout, setCheckout] = useState<CheckoutPreview | null>(null);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const tts = useSpeechOutput();
+  const [view, setView] = useState<"chat" | "browse">("chat");
+  const [browsed, setBrowsed] = useState(false); // mount the menu on first visit, then keep it
 
   const session = useRef("");
   const inFlight = useRef(false);
@@ -109,6 +117,14 @@ export default function ChatApp({ token, onSignOut }: { token: string; onSignOut
     return () => sources.forEach((s) => s.close());
   }, [activeIds, token]);
 
+  // Drop a sidebar preview as soon as the cart it priced changes (edits, chat or friends).
+  useEffect(() => {
+    if (checkout && cart && signature(cart) !== signature(checkout)) {
+      setCheckout(null);
+      setNotice({ ok: false, text: "The cart changed, so the preview was cleared. Preview again." });
+    }
+  }, [cart, checkout]);
+
   useEffect(() => {
     if (messages.length) endRef.current?.scrollIntoView({ block: "end" });
   }, [messages]);
@@ -122,6 +138,7 @@ export default function ChatApp({ token, onSignOut }: { token: string; onSignOut
     inFlight.current = true;
     setBusy(true);
     setError("");
+    setNotice(null);
     setInput("");
     tts.cancel();
     setMessages((all) => [...all, { role: "user", text: message, tools: [] }, { role: "assistant", text: "", tools: [] }]);
@@ -188,9 +205,63 @@ export default function ChatApp({ token, onSignOut }: { token: string; onSignOut
     }
   }
 
-  const setQty = (id: string, quantity: number) =>
-    act(async () => setCart(await api<Cart>(`/api/cart/items/${id}`, token, "PATCH", { quantity })));
-  const clearCart = () => act(async () => setCart(await api<Cart>("/api/cart", token, "DELETE")));
+  function dropCheckout() {
+    setCheckout(null);
+    setNotice(null);
+  }
+  const setQty = (id: string, quantity: number) => {
+    dropCheckout();
+    void act(async () => setCart(await api<Cart>(`/api/cart/items/${id}`, token, "PATCH", { quantity })));
+  };
+  const clearCart = () => {
+    dropCheckout();
+    void act(async () => setCart(await api<Cart>("/api/cart", token, "DELETE")));
+  };
+
+  /** Direct checkout calls share the chat's in-flight lock, so they never overlap. */
+  async function direct(work: () => Promise<void>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    setNotice(null);
+    try {
+      await work();
+    } catch (e) {
+      const failure = e as ApiError;
+      if (failure.status === 401) return fail(failure);
+      if (failure.status === 0) {
+        // The request may have reached the server. Retrying the same id cannot order twice.
+        setNotice({ ok: false, text: "Connection lost. Check the Orders tab before trying again." });
+      } else {
+        setCheckout(null);
+        setNotice({ ok: false, text: `${failure.message}${failure.code ? ` (${failure.code})` : ""}` });
+      }
+      Promise.all([refreshCart(), refreshOrders()]).catch(() => undefined);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  const previewDirect = () =>
+    direct(async () => {
+      const preview = await previewOrderDirect(token);
+      setCart(preview); // the preview carries the server's current cart
+      setCheckout(preview);
+    });
+
+  const confirmDirect = (confirmHighValue: boolean) =>
+    direct(async () => {
+      if (!checkout) return;
+      const order = await placeOrderDirect(token, checkout.confirmation_id, confirmHighValue);
+      setCheckout(null);
+      onGroup(null); // the server closes the group link when an order is placed
+      setOrders((all) => [order, ...all.filter((o) => o.id !== order.id)]); // starts live tracking
+      setTab("orders");
+      setNotice({ ok: true, text: `Order ${order.id} placed.` });
+      Promise.all([refreshCart(), refreshOrders(), refreshContext()]).catch(fail);
+    });
   const cancelOrder = (id: string) =>
     act(async () => {
       try {
@@ -200,7 +271,29 @@ export default function ChatApp({ token, onSignOut }: { token: string; onSignOut
       }
     });
 
+  /** Menu "Add": no model call. Returns the server's refusal, if any, for the dish card. */
+  async function addDish(dishId: string, quantity: number, replaceCart: boolean): Promise<ApiError | null> {
+    if (inFlight.current) return new ApiError("Please wait for the current action to finish.", 409);
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      setCart(await addCartItemDirect(token, dishId, quantity, replaceCart));
+      dropCheckout();
+      return null;
+    } catch (e) {
+      const problem = e as ApiError;
+      if (problem.status === 401) fail(problem);
+      // The add may have reached the server, so show what is really in the cart.
+      if (problem.status === 0) refreshCart().catch(() => undefined);
+      return problem;
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
   function fromPanel(text: string) {
+    setView("chat");
     setPanel(false);
     void send(text);
   }
@@ -233,6 +326,7 @@ export default function ChatApp({ token, onSignOut }: { token: string; onSignOut
         onGroup={() => setModal("group")}
         onMcp={() => setModal("mcp")}
         onNewChat={() => {
+          setView("chat");
           session.current = newId();
           setMessages([]);
           setError("");
@@ -243,7 +337,39 @@ export default function ChatApp({ token, onSignOut }: { token: string; onSignOut
       />
       <div className="flex min-h-0 flex-1">
         <main className="flex min-w-0 flex-1 flex-col">
-          <div className="flex-1 overflow-y-auto px-4" aria-live="polite">
+          <div className="flex justify-center border-b border-slate-800 p-2">
+            <div role="tablist" aria-label="Ordering mode" className="grid w-full max-w-xs grid-cols-2 gap-1 rounded-lg bg-slate-900 p-1">
+              {(["chat", "browse"] as const).map((v) => (
+                <button
+                  key={v}
+                  role="tab"
+                  aria-selected={view === v}
+                  onClick={() => {
+                    setView(v);
+                    if (v === "browse") setBrowsed(true);
+                  }}
+                  className={`rounded-md py-1.5 text-sm font-medium ${view === v ? "bg-[#FF5722] text-white" : "text-slate-400 hover:text-white"}`}
+                >
+                  {v === "chat" ? "Genie Chat" : "Browse Menu"}
+                </button>
+              ))}
+            </div>
+          </div>
+          {browsed && (
+            <div className={view === "browse" ? "flex-1 overflow-y-auto px-4" : "hidden"}>
+              {/* A new profile changes what is safe, so start again. */}
+              <BrowseMenu
+                key={`${profile.city}|${profile.diet}|${profile.allergens.join()}`}
+                token={token}
+                city={profile.city}
+                cart={cart}
+                busy={busy}
+                onAdd={addDish}
+                onUnauthorized={fail}
+              />
+            </div>
+          )}
+          <div className={view === "chat" ? "flex-1 overflow-y-auto px-4" : "hidden"} aria-live="polite">
             {!messages.length ? (
               <WelcomeHero profile={profile} context={context} onPick={send} busy={busy} />
             ) : (
@@ -295,11 +421,16 @@ export default function ChatApp({ token, onSignOut }: { token: string; onSignOut
                           )}
                           {last && !busy && !stale && (
                             <div className="mt-3 flex gap-2">
-                              <button onClick={() => send("yes")} className={primaryButton}>Yes, Place Order</button>
+                              <button
+                                onClick={() => send(m.preview.requires_high_value_reconfirmation ? "yes, confirm" : "yes")}
+                                className={primaryButton}
+                              >
+                                Yes, Place Order
+                              </button>
                               <button onClick={() => inputRef.current?.focus()} className="px-3 text-slate-300">Edit order</button>
                             </div>
                           )}
-                          {last && !busy && stale && (
+                          {last && !busy && stale && (cart?.items.length ?? 0) > 0 && (
                             <button onClick={() => send("Preview my order")} className="mt-3 text-xs text-amber-300 underline">
                               The cart changed. Get a new preview.
                             </button>
@@ -307,7 +438,13 @@ export default function ChatApp({ token, onSignOut }: { token: string; onSignOut
                         </section>
                       )}
                       {order && <OrderCard order={order} onCancel={cancelOrder} busy={busy} />}
-                      {m.metrics && (
+                      {m.metrics && m.metrics.input_tokens === 0 && m.metrics.tool_call_count > 0 &&
+                        m.tools.every((t) => t.ok) ? (
+                        <p className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300">
+                          <Zap size={11} /> Instant MCP fast-path · 0 tokens · $0.0000 ·{" "}
+                          {(m.metrics.latency_ms / 1000).toFixed(2)} s
+                        </p>
+                      ) : m.metrics && (
                         <p className="text-[11px] text-slate-500">
                           {m.metrics.tool_call_count} tool calls · {(m.metrics.latency_ms / 1000).toFixed(1)} s ·{" "}
                           {m.metrics.input_tokens + m.metrics.output_tokens} tokens · $
@@ -322,7 +459,9 @@ export default function ChatApp({ token, onSignOut }: { token: string; onSignOut
             )}
           </div>
           {error && <p role="alert" className="px-4 py-1 text-sm text-rose-300">{error}</p>}
-          <Composer value={input} onChange={setInput} onSend={send} busy={busy} placeholder={placeholder} inputRef={inputRef} tts={tts} />
+          <div className={view === "chat" ? "" : "hidden"}>
+            <Composer value={input} onChange={setInput} onSend={send} busy={busy} placeholder={placeholder} inputRef={inputRef} tts={tts} />
+          </div>
         </main>
         <Sidebar
           open={panel}
@@ -340,7 +479,11 @@ export default function ChatApp({ token, onSignOut }: { token: string; onSignOut
             groupActive: !!groupCode,
             setQty,
             clear: clearCart,
-            checkout: () => fromPanel("Preview my order"),
+            checkout: previewDirect,
+            preview: checkout,
+            confirmOrder: confirmDirect,
+            cancelPreview: dropCheckout,
+            notice,
             startGroup: () => {
               setPanel(false);
               setModal("group");
