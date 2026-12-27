@@ -389,6 +389,64 @@ async def test_multi_turn_order(base_url):
         assert await order_count(http) == 1
 
 
+async def test_confirmation_fast_path_uses_zero_llm_calls(base_url, monkeypatch):
+    async with new_user(base_url) as http:
+        await chat(http, "a masala dosa", FakeLLMBackend(*ORDER_D0001, "₹343, reply yes."))
+        backend = FakeLLMBackend()  # an empty script: any model call would fail
+        body = await chat(http, "yes", backend)
+        assert backend.requests == []
+        assert [(c["tool"], c["ok"]) for c in body["tool_calls"]] == [("place_order", True)]
+        assert body["order"]["status"] == "PLACED" and await order_count(http) == 1
+        metrics = body["metrics"]
+        assert metrics["input_tokens"] == 0 and metrics["output_tokens"] == 0
+        assert metrics["estimated_cost_usd"] == 0.0
+        order_id = body["order"]["order_id"]
+        assert body["reply"].startswith(f"Order {order_id} placed from Chaat Hub 1! Total ₹343,")
+        assert body["cart"]["items"] == []
+
+        # It does not even build a model client, so a missing key or outage cannot block it.
+        def unavailable():
+            raise llm.LLMError("no model")
+
+        await chat(http, "a dosa", FakeLLMBackend(*ORDER_D0001, "₹343, reply yes."), "s2")
+        app.dependency_overrides.clear()
+        monkeypatch.setattr(llm, "get_llm_backend", unavailable)
+        response = await http.post(
+            "/api/chat/stream", json={"message": "haan order kar do", "session_id": "s2"}
+        )
+        for event in ("tool_start", "tool_result", "order_placed", "cart_update", "token", "done"):
+            assert f"event: {event}\n" in response.text, event
+        assert "event: error" not in response.text and await order_count(http) == 2
+
+
+async def test_fast_path_falls_back_when_the_cart_changed(base_url, monkeypatch):
+    async with new_user(base_url) as http:
+        await chat(http, "a masala dosa", FakeLLMBackend(*ORDER_D0001, "₹343, reply yes."))
+        await http.patch("/api/cart/items/D0001", json={"quantity": 2})
+        # The model is told it failed; even if it tries to place again, the gate stops it.
+        backend = FakeLLMBackend(
+            [("place_order", {"confirmation_id": "x"})], [("preview_order", {})], "Updated."
+        )
+        body = await chat(http, "yes", backend)
+        codes = [c["result"].get("error_code") for c in body["tool_calls"]]
+        assert codes == ["CART_MODIFIED_SINCE_PREVIEW", "CONFIRMATION_REQUIRED", None]
+        assert "just failed" in backend.requests[0][0]
+        assert body["preview"]["total_amount"] == 686 and "686" in body["reply"]
+        assert await order_count(http) == 0
+
+        # With the model down as well, the user still gets a clear answer.
+        await http.patch("/api/cart/items/D0001", json={"quantity": 3})
+
+        def unavailable():
+            raise llm.LLMError("no model")
+
+        app.dependency_overrides.clear()
+        monkeypatch.setattr(llm, "get_llm_backend", unavailable)
+        body = await chat(http, "yes")
+        assert body["reply"].startswith("I could not place the order:")
+        assert await order_count(http) == 0
+
+
 async def test_high_value_needs_a_second_yes(base_url):
     async with new_user(base_url, budget=400) as http:
         backend = FakeLLMBackend(
@@ -555,31 +613,5 @@ async def test_live_intent(base_url, intent_id):
         if expect.get("asks_clarifying_question"):
             assert "?" in body["reply"] and items == []
         if expect.get("asks_again_above_2000"):
-            if body["preview"] is not None:
-                assert body["preview"]["requires_high_value_reconfirmation"]
-                assert "2000" in body["reply"].replace(",", "")
-            else:
-                # Pune has 0 biryani dishes in twiggy_genie_v1; honest unavailability without
-                # hallucinating a dish or placing an order is the correct behavior.
-                assert items == []
-                reply_lower = body["reply"].lower()
-                assert any(
-                    phrase in reply_lower
-                    for phrase in (
-                        "not available", "isn't available", "unavailable", "no ", "don't have", "doesn't",
-                        "couldn't find", "could not find", "nahi", "2000",
-                    )
-                )
-
-
-@pytest.mark.skipif(not LIVE, reason="set RUN_LIVE_LLM_TESTS=1 to call the real model")
-async def test_live_high_value_hyderabad(base_url):
-    """Verify >₹2,000 re-confirmation live in a city where veg Paneer Biryani exists (min ₹228)."""
-    async with new_user(base_url, diet="veg", allergens=[], city="Hyderabad", budget=400) as http:
-        body = await chat(http, "order 10 paneer biryanis for the office")
-        print(f"\nHigh-value Hyderabad: {body['reply']}\n{body['metrics']}")
-        assert await order_count(http) == 0, "never order without confirmation"
-        assert body["preview"] is not None, "expected a high-value order preview"
-        assert body["preview"]["requires_high_value_reconfirmation"] is True
-        assert body["preview"]["total_amount"] > 2000
-        assert "2000" in body["reply"].replace(",", "")
+            assert body["preview"]["requires_high_value_reconfirmation"]
+            assert "2000" in body["reply"].replace(",", "")

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent import context, llm
 from app.agent.llm import LLMBackend, LLMError, estimate_cost_usd
 from app.agent.mcp_client import TwiggyMCPClient
+from app.config import settings
 from app.constants import CANONICAL_ALLERGENS, normalize_allergens
 from app.models import ChatMessage, User, utcnow
 from app.services import commerce
@@ -371,6 +372,14 @@ class _Turn:
         return result
 
 
+def _placed_reply(order: dict) -> str:
+    return (
+        f"Order {order['order_id']} placed from {order['restaurant']['name']}! "
+        f"Total ₹{order['total_amount']}, arriving in about {order['eta_minutes']} min "
+        f"at {order['delivery_address']}."
+    )
+
+
 async def _load_history(db: AsyncSession, user: User, session_id: str) -> list[ChatMessage]:
     rows = await db.scalars(
         select(ChatMessage)
@@ -428,8 +437,10 @@ async def run_genie_turn(
             user, preferences, {"meal": context.meal_context(), "weather": weather},
             recent_orders,
         )
+        confirmed = pending is not None and is_explicit_confirmation(
+            message, pending.get("total_amount")
+        )
         if pending:
-            confirmed = is_explicit_confirmation(message, pending.get("total_amount"))
             system_prompt += (
                 f"\n\nPENDING PREVIEW from your previous reply: confirmation_id "
                 f"{pending['confirmation_id']}, total ₹{pending.get('total_amount')}. The user's "
@@ -445,7 +456,7 @@ async def run_genie_turn(
             messages.append({"role": row.role, "text": row.content, "raw": None})
         messages.append({"role": "user", "text": message})
 
-        backend = llm_backend or llm.get_llm_backend()
+        backend: LLMBackend | None = None  # built only if the model is needed
         input_tokens = output_tokens = 0
         reply = ""
         failure: LLMError | None = None
@@ -455,7 +466,33 @@ async def run_genie_turn(
                 tools = await client.list_tools()
                 turn = _Turn(client, message, pending, avoid, emit)
                 try:
-                    for _ in range(MAX_TOOL_ROUNDS):
+                    handled = False
+                    if confirmed:
+                        # Fast path: a plain "yes" to a preview needs no model. It still
+                        # goes through /mcp and every gate in _Turn.execute.
+                        blocked = False
+                        if turn.avoid:
+                            check = await client.call_tool("view_cart", {})
+                            blocked = not check["ok"] or bool(turn._unsafe_lines(check["result"]))
+                        if not blocked:
+                            outcome = await turn.execute(
+                                "place_order",
+                                {"confirmation_id": pending["confirmation_id"]},
+                            )
+                            if outcome.get("ok"):
+                                reply = _placed_reply(outcome)
+                                handled = True
+                            else:
+                                turn.pending = None
+                                system_prompt += (
+                                    "\nPlacing that preview just failed "
+                                    f"({outcome.get('error_code')}: {outcome.get('message')}). "
+                                    "Do not call place_order now. Call preview_order again, "
+                                    "explain what changed and ask the user to confirm."
+                                )
+                    if not handled:
+                        backend = llm_backend or llm.get_llm_backend()
+                    for _ in range(0 if handled else MAX_TOOL_ROUNDS):
                         response = await backend.generate(system_prompt, messages, tools)
                         input_tokens += response.input_tokens
                         output_tokens += response.output_tokens
@@ -484,17 +521,23 @@ async def run_genie_turn(
             if turn is None or not turn.trace:
                 raise MCPUnavailableError("Could not reach the ordering service") from exc
         finally:
-            if llm_backend is None:
+            if llm_backend is None and backend is not None:
                 await backend.aclose()
 
         # Nothing happened yet: report the failure. Otherwise keep a record of what did.
         if failure is not None and not turn.trace:
             raise failure
         if not reply:
+            last_order = next((e for e in reversed(turn.trace) if e["tool"] == "place_order"), None)
             if turn.order:
                 reply = "Your order is placed."
             elif turn.preview:
                 reply = "Here is your order."
+            elif confirmed and last_order and not last_order["ok"]:
+                reply = (
+                    f"I could not place the order: {last_order['summary']} "
+                    'Say "preview my order" to get a fresh one.'
+                )
             else:
                 reply = (
                     "Sorry, I could not finish that. Please check your cart and try again."
@@ -510,14 +553,18 @@ async def run_genie_turn(
         for start in range(0, len(reply), TOKEN_CHUNK):
             await emit("token", {"text": reply[start : start + TOKEN_CHUNK]})
 
+        if backend is not None:
+            model = backend.model
+        else:
+            model = llm_backend.model if llm_backend else settings.LLM_MODEL
         metrics = {
             "tool_call_count": len(turn.trace),
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
-            "estimated_cost_usd": estimate_cost_usd(backend.model, input_tokens, output_tokens),
-            "pricing_known": llm.is_priced(backend.model),
-            "model": backend.model,
+            "estimated_cost_usd": estimate_cost_usd(model, input_tokens, output_tokens),
+            "pricing_known": llm.is_priced(model),
+            "model": model,
         }
         db.add(
             ChatMessage(

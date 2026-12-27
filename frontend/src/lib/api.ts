@@ -47,6 +47,20 @@ export interface Cart {
   delivery_address?: string;
 }
 
+export interface CheckoutPreview extends Cart {
+  confirmation_id: string;
+  expires_at: string;
+  subtotal: number;
+  delivery_fee: number;
+  taxes: number;
+  eta_minutes: number;
+  delivery_address: string;
+  default_budget: number;
+  exceeds_budget: boolean;
+  requires_high_value_reconfirmation: boolean;
+  warning_message: string | null;
+}
+
 export interface Order {
   id: string;
   status: string;
@@ -70,7 +84,7 @@ export interface ChatContext {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, public status: number) {
+  constructor(message: string, public status: number, public code?: string) {
     super(message);
   }
 }
@@ -101,9 +115,19 @@ export async function api<T = Any>(path: string, token?: string, method = "GET",
     throw new ApiError("Cannot reach the server. It may be waking up, so please retry in a moment.", 0);
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(errorMessage(data, res.status), res.status);
+  if (!res.ok) throw new ApiError(errorMessage(data, res.status), res.status, data?.error_code);
   return data as T;
 }
+
+/** Direct checkout: same server guardrails as Genie, no model call. */
+export const previewOrderDirect = (token: string) =>
+  api<CheckoutPreview>("/api/orders/preview", token, "POST");
+
+export const placeOrderDirect = (token: string, confirmationId: string, confirmHighValue: boolean) =>
+  api<Order>("/api/orders", token, "POST", {
+    confirmation_id: confirmationId,
+    confirm_high_value: confirmHighValue,
+  });
 
 /** POST with a server-sent-events response (EventSource only supports GET). */
 export async function sse(
